@@ -1,0 +1,60 @@
+name: Build Tinydroid v0.11.5 .deb
+
+on:
+  workflow_dispatch:
+    inputs:
+      asset_name:
+        description: "Exact Linux .tar.xz asset name from v0.11.5 release"
+        required: true
+        default: "tinydroid-linux-x86_64.tar.xz"
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Install tools
+        run: sudo apt-get update && sudo apt-get install -y dpkg-deb xz-utils curl
+
+      - name: Download release archive
+        env:
+          ASSET_NAME: ${{ inputs.asset_name }}
+        run: |
+          mkdir -p work src
+          curl -fSL "https://github.com/zhinea/tinydroid/releases/download/v0.11.5/${ASSET_NAME}" -o work/release.tar.xz
+          tar -xf work/release.tar.xz -C src
+
+      - name: Build .deb package
+        run: |
+          VERSION="0.11.5"
+          PKG="work/tinydroid_${VERSION}_amd64"
+          mkdir -p "$PKG/DEBIAN" "$PKG/opt/tinydroid" "$PKG/usr/bin" "$PKG/usr/share/doc/tinydroid"
+
+          BIN=$(find src -type f -name "tinydroid" | head -n 1)
+          test -n "$BIN"
+          cp -a "$(dirname "$BIN")/." "$PKG/opt/tinydroid/"
+          chmod 755 "$PKG/opt/tinydroid/tinydroid"
+
+          printf '#!/usr/bin/env bash\nset -e\nexec /opt/tinydroid/tinydroid "$@"\n' > "$PKG/usr/bin/tinydroid"
+          chmod 755 "$PKG/usr/bin/tinydroid"
+
+          cat <<EOF > "$PKG/DEBIAN/control"
+Package: tinydroid
+Version: ${VERSION}
+Section: utils
+Priority: optional
+Architecture: amd64
+Maintainer: Local Packager <packager@example.com>
+Description: Tinydroid Android 11 compatibility layer
+ Runs Android 11 apps on Linux without a VM.
+EOF
+
+          curl -fSL "https://raw.githubusercontent.com/zhinea/tinydroid/v0.11.5/LICENSE" \
+            -o "$PKG/usr/share/doc/tinydroid/copyright" || true
+
+          dpkg-deb --build --root-owner-group "$PKG" "work/tinydroid_${VERSION}_amd64.deb"
+
+      - name: Upload .deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tinydroid-0.11.5-amd64-deb
+          path: work/tinydroid_0.11.5_amd64.deb
