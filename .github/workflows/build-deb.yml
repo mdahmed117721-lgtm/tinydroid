@@ -1,60 +1,59 @@
-name: Build Tinydroid v0.11.5 .deb
+name: Build Tinydroid .deb
 
 on:
   workflow_dispatch:
     inputs:
-      asset_name:
-        description: "Exact Linux .tar.xz asset name from v0.11.5 release"
+      version:
+        description: "Release version (without v)"
         required: true
-        default: "tinydroid-linux-x86_64.tar.xz"
+        default: "0.11.5"
 
 jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
-      - name: Install tools
-        run: sudo apt-get update && sudo apt-get install -y dpkg-deb xz-utils curl
-
-      - name: Download release archive
+      - name: Build .deb
         env:
-          ASSET_NAME: ${{ inputs.asset_name }}
+          VERSION: ${{ inputs.version }}
         run: |
-          mkdir -p work src
-          curl -fSL "https://github.com/zhinea/tinydroid/releases/download/v0.11.5/${ASSET_NAME}" -o work/release.tar.xz
-          tar -xf work/release.tar.xz -C src
+          set -euo pipefail
+          FILE="tinydroid-v${VERSION}-linux-x86_64.tar.xz"
+          curl -fsSLO "https://github.com/zhinea/tinydroid/releases/download/v${VERSION}/${FILE}"
 
-      - name: Build .deb package
-        run: |
-          VERSION="0.11.5"
-          PKG="work/tinydroid_${VERSION}_amd64"
-          mkdir -p "$PKG/DEBIAN" "$PKG/opt/tinydroid" "$PKG/usr/bin" "$PKG/usr/share/doc/tinydroid"
+          PKG="tinydroid_${VERSION}_amd64"
+          mkdir -p "$PKG/DEBIAN" "$PKG/opt/tinydroid" "$PKG/usr/bin"
+          tar -xJf "$FILE" -C "$PKG/opt/tinydroid" --strip-components=1
+          echo "$VERSION" > "$PKG/opt/tinydroid/.version"
 
-          BIN=$(find src -type f -name "tinydroid" | head -n 1)
-          test -n "$BIN"
-          cp -a "$(dirname "$BIN")/." "$PKG/opt/tinydroid/"
-          chmod 755 "$PKG/opt/tinydroid/tinydroid"
+          cat > "$PKG/usr/bin/tinydroid" <<'SH'
+          #!/bin/sh
+          # Tinydroid writes into its own folder, so each user gets a copy
+          set -e
+          DIR="${XDG_DATA_HOME:-$HOME/.local/share}/tinydroid"
+          mkdir -p "$DIR"
+          if ! cmp -s /opt/tinydroid/.version "$DIR/.version"; then
+            cp -a /opt/tinydroid/. "$DIR/"
+          fi
+          cd "$DIR"
+          [ "$#" -eq 0 ] && set -- --serve 8080 --net
+          exec ./tinydroid "$@"
+          SH
+          chmod 755 "$PKG/usr/bin/tinydroid" "$PKG/opt/tinydroid/tinydroid"
 
-          printf '#!/usr/bin/env bash\nset -e\nexec /opt/tinydroid/tinydroid "$@"\n' > "$PKG/usr/bin/tinydroid"
-          chmod 755 "$PKG/usr/bin/tinydroid"
+          cat > "$PKG/DEBIAN/control" <<CTL
+          Package: tinydroid
+          Version: ${VERSION}
+          Architecture: amd64
+          Maintainer: local build <noreply@example.com>
+          Depends: libc6, libgcc-s1
+          Description: Run Android apps without a virtual machine
+          CTL
 
-          cat <<EOF > "$PKG/DEBIAN/control"
-Package: tinydroid
-Version: ${VERSION}
-Section: utils
-Priority: optional
-Architecture: amd64
-Maintainer: Local Packager <packager@example.com>
-Description: Tinydroid Android 11 compatibility layer
- Runs Android 11 apps on Linux without a VM.
-EOF
+          dpkg-deb --build --root-owner-group "$PKG"
 
-          curl -fSL "https://raw.githubusercontent.com/zhinea/tinydroid/v0.11.5/LICENSE" \
-            -o "$PKG/usr/share/doc/tinydroid/copyright" || true
-
-          dpkg-deb --build --root-owner-group "$PKG" "work/tinydroid_${VERSION}_amd64.deb"
-
-      - name: Upload .deb artifact
+      - name: Upload .deb
         uses: actions/upload-artifact@v4
         with:
-          name: tinydroid-0.11.5-amd64-deb
-          path: work/tinydroid_0.11.5_amd64.deb
+          name: tinydroid-deb
+          path: "*.deb"
+          if-no-files-found: error
